@@ -135,44 +135,28 @@ awg show awg0 peers
 
 В ожидаемом случае первый файл содержит `SERVER_AWG_IPV4='10.66.66.1'`, второй — `Address = 10.66.66.1/24`, а список пиров пуст. Если в `PostUp`/`PostDown` явно указана старая подсеть, потребуется отдельно изменить и эти правила; приведённый ниже блок для такой конфигурации не подходит.
 
-### 6.2. Смена адреса с резервными копиями
+### 6.2. Смена адреса одной командой (проверено на VPS)
 
-Выполните на **втором VPS**, где ещё нет клиентов, следующий блок целиком:
+На **сервере, который хотите перенастроить**, под `root` вставьте команду **целиком в одну строку**. Пример меняет `10.66.66.1/24` на `10.77.77.1/24` **только при отсутствии созданных клиентов**. Перед выполнением убедитесь, что целевая подсеть свободна.
 
 ```bash
-set -e
-PARAMS=/etc/amnezia/amneziawg/params
-CONF=/etc/amnezia/amneziawg/awg0.conf
-
-# Проверяем исходный адрес и отсутствие пиров
-grep -Fxq "SERVER_AWG_IPV4='10.66.66.1'" "$PARAMS"
-grep -Fxq 'Address = 10.66.66.1/24' "$CONF"
-test -z "$(awg show awg0 peers)"
-if grep -Eq '^AllowedIPs[[:space:]]*=' "$CONF"; then
-  echo 'В конфигурации есть пиры; требуется ручная миграция' >&2
-  exit 1
-fi
-if grep -E '^Post(Up|Down)' "$CONF" | grep -qF '10.66.66.'; then
-  echo 'Правила firewall ссылаются на старую подсеть' >&2
-  exit 1
-fi
-
-# Создаём резервные копии, не заменяя предыдущие
-test ! -e "$PARAMS.before-subnet-change"
-test ! -e "$CONF.before-subnet-change"
-cp -a "$PARAMS" "$PARAMS.before-subnet-change"
-cp -a "$CONF" "$CONF.before-subnet-change"
-
-sed -i "s/^SERVER_AWG_IPV4=.*/SERVER_AWG_IPV4='10.77.77.1'/" "$PARAMS"
-sed -i 's|^Address = 10\.66\.66\.1/24$|Address = 10.77.77.1/24|' "$CONF"
-systemctl restart awg-quick@awg0
-
-grep '^SERVER_AWG_IPV4=' "$PARAMS"
-ip -4 addr show awg0
-systemctl is-active awg-quick@awg0
+PARAMS=/etc/amnezia/amneziawg/params; CONF=/etc/amnezia/amneziawg/awg0.conf; if grep -Fqx "SERVER_AWG_IPV4='10.66.66.1'" "$PARAMS" && grep -Fqx 'Address = 10.66.66.1/24' "$CONF" && [ -z "$(awg show awg0 peers)" ] && ! grep -Eq '^(AllowedIPs[[:space:]]*=|### Client)' "$CONF" && ! grep -E '^Post(Up|Down)' "$CONF" | grep -qF '10.66.66.'; then cp -an "$PARAMS" "$PARAMS.before-subnet-change" && cp -an "$CONF" "$CONF.before-subnet-change" && sed -i "s/^SERVER_AWG_IPV4=.*/SERVER_AWG_IPV4='10.77.77.1'/" "$PARAMS" && sed -i 's|^Address = 10\.66\.66\.1/24$|Address = 10.77.77.1/24|' "$CONF" && systemctl restart awg-quick@awg0 && echo '=== RESULT ===' && grep '^SERVER_AWG_IPV4=' "$PARAMS" && ip -4 addr show awg0 && systemctl is-active awg-quick@awg0; else echo 'ERROR: проверка исходной конфигурации не пройдена, изменения не выполнены'; fi
 ```
 
-Ожидается адрес интерфейса `10.77.77.1/24` и статус `active`. Если при перезапуске возникла ошибка, **не создавайте клиентов**, пока не проверите состояние службы. Для отката (если новых клиентов ещё не создавали):
+Эта команда **успешно использовалась на реальном VPS**. Она сверяет адреса, отсутствие активных и записанных пиров, проверяет правила firewall, сохраняет файлы `params` и `awg0.conf` и перезапускает VPN. В отличие от прежнего многострочного варианта с `set -e`, она не изменяет режим выполнения всей SSH-оболочки и выводит `=== RESULT ===` при успехе или сообщение о несоответствии исходной конфигурации.
+
+**Ожидаемый результат:**
+
+```text
+=== RESULT ===
+SERVER_AWG_IPV4='10.77.77.1'
+    inet 10.77.77.1/24 scope global awg0
+active
+```
+
+Предупреждение `cp: warning: behavior of -n is non-portable` на Ubuntu 24.04 **не означает ошибку**. `cp -an` не должен перезаписывать уже существующую резервную копию, но если файлы с суффиксом `.before-subnet-change` были созданы ранее, проверьте их содержимое перед использованием для отката. Команда не гарантирует автоматического отката при ошибке после начала изменений: если состояние не соответствует ожидаемому, не создавайте клиентов до проверки конфигурации.
+
+Для отката (только **до создания новых клиентов** и после проверки наличия корректных резервных копий):
 
 ```bash
 cp -a /etc/amnezia/amneziawg/params.before-subnet-change /etc/amnezia/amneziawg/params
